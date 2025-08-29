@@ -1,0 +1,8 @@
+chunk:
+  size: 1200
+  overlap: 200
+compare:
+  method: "diff"   # diff | vision
+export:
+  format: "xlsx"
+  out_dir: "data/output"

@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ActiZ Document Analyzer - Mockup</title>
+    <style>
+        /* --- Algemene Stijl & ActiZ Kleuren --- */
+        :root {
+            --blauw-100: #00A1B4;
+            --groen-100: #14AB78;
+            --rood-100: #A91352;
+            --grijs-100: #545352;
+            --grijs-10: #D9D9D9;
+            --bg-groen-10: #F0F7F3;
+            --blauw-header: #005F9E; /* Uit streamlit_app.py */
+            --groen-header: #4E9E36; /* Uit streamlit_app.py */
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            margin: 0;
+            background-color: #f8f9fa;
+            color: var(--grijs-100);
+            display: flex;
+        }
+        .container {
+            display: flex;
+            width: 100%;
+        }
+        /* --- Sidebar --- */
+        .sidebar {
+            width: 280px;
+            background-color: #ffffff;
+            border-right: 1px solid var(--grijs-10);
+            padding: 20px;
+            height: 100vh;
+            box-sizing: border-box;
+        }
+        .sidebar h2 {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            color: var(--blauw-header);
+            font-size: 18px;
+            margin-top: 0;
+        }
+        .sidebar h3 {
+            font-size: 16px;
+            color: var(--blauw-100);
+            border-bottom: 2px solid var(--groen-100);
+            padding-bottom: 8px;
+        }
+        .upload-area p {
+            font-size: 14px;
+            color: #6c757d;
+            margin-bottom: 10px;
+        }
+        .upload-box {
+            border: 2px dashed var(--grijs-10);
+            border-radius: 8px;
+            padding: 20px;
+            text-align: center;
+            font-size: 14px;
+            color: #6c757d;
+            margin-bottom: 15px;
+            cursor: pointer;
+        }
+        #run-analysis {
+            width: 100%;
+            padding: 12px;
+            background-color: var(--groen-100);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: background-color 0.2s;
+        }
+        #run-analysis:hover {
+            background-color: #108a62;
+        }
+        .filter-group label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: 500;
+        }
+        .filter-group input { margin-right: 8px; }
+
+        /* --- Hoofdcontent --- */
+        .main-content {
+            flex-grow: 1;
+            padding: 20px;
+            height: 100vh;
+            overflow-y: auto;
+            box-sizing: border-box;
+        }
+        .main-content h1 {
+            margin-top: 0;
+            color: var(--blauw-header);
+        }
+        #results-container { display: none; }
+        .kpi-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 20px;
+            margin-bottom: 30px;
+        }
+        .kpi-card {
+            background-color: white;
+            padding: 20px;
+            border-radius: 8px;
+            border: 1px solid var(--grijs-10);
+            text-align: center;
+        }
+        .kpi-card .value {
+            font-size: 36px;
+            font-weight: bold;
+        }
+        .kpi-card .value.green { color: var(--groen-100); }
+        .kpi-card .value.red { color: var(--rood-100); }
+        .kpi-card .value.blue { color: var(--blauw-100); }
+        .kpi-card .label {
+            font-size: 14px;
+            color: #6c757d;
+        }
+
+        /* --- Tabel --- */
+        .table-container {
+            background-color: white;
+            border: 1px solid var(--grijs-10);
+            border-radius: 8px;
+            overflow: hidden;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        th, td {
+            padding: 12px 15px;
+            text-align: left;
+            border-bottom: 1px solid var(--grijs-10);
+        }
+        th {
+            background-color: var(--bg-groen-10);
+            font-size: 14px;
+            color: var(--grijs-100);
+        }
+        tbody tr {
+            cursor: pointer;
+            transition: background-color 0.2s;
+        }
+        tbody tr:hover {
+            background-color: #f1f3f5;
+        }
+        tbody tr.detail-view { display: none; }
+        tbody tr.detail-view.visible { display: table-row; }
+        .detail-cell {
+            background-color: #fafafa;
+            padding: 20px;
+        }
+        .tag {
+            display: inline-block;
+            padding: 4px 10px;
+            border-radius: 12px;
+            font-size: 12px;
+            font-weight: bold;
+            color: white;
+            text-transform: uppercase;
+        }
+        .tag-green { background-color: var(--groen-100); }
+        .tag-red { background-color: var(--rood-100); }
+        .tag-blue { background-color: var(--blauw-100); }
+        .tag-grey { background-color: #6c757d; color: white; }
+
+        .group-tag {
+            display: inline-block;
+            padding: 3px 8px;
+            border-radius: 4px;
+            font-size: 12px;
+            background-color: var(--bg-groen-10);
+            border: 1px solid var(--groen-100);
+            color: var(--groen-100);
+            margin-right: 5px;
+        }
+        del { color: var(--rood-100); text-decoration: none; background-color: #f8e9ee; }
+        ins { color: var(--groen-100); text-decoration: none; background-color: #f0f7f3; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="sidebar">
+            <h2>
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M12 2L2 7V17L12 22L22 17V7L12 2Z" stroke="#00A1B4" stroke-width="2"/><path d="M2 7L12 12L22 7" stroke="#14AB78" stroke-width="2"/><path d="M12 22V12" stroke="#14AB78" stroke-width="2"/></svg>
+                <span>ActiZ Analyzer</span>
+            </h2>
+            <div class="upload-area">
+                <h3>Documenten</h3>
+                <p>Upload de bestanden voor analyse.</p>
+                <div class="upload-box">📄 Originele versie</div>
+                <div class="upload-box">📄 Nieuwe versie</div>
+                <div class="upload-box">🎯 ActiZ-visie (optioneel)</div>
+                <button id="run-analysis">Analyse uitvoeren</button>
+            </div>
+            <hr style="border:1px solid var(--grijs-10); margin: 25px 0;">
+            <div class="filter-area">
+                <h3>Filters</h3>
+                 <div class="filter-group" id="filter-group">
+                    </div>
+            </div>
+        </div>
+        <div class="main-content">
+            <h1>Documentanalyse</h1>
+            <div id="welcome-message">
+                <p>Upload uw documenten in de linkerzijbalk en klik op 'Analyse uitvoeren' om te beginnen.</p>
+            </div>
+            <div id="results-container">
+                <h2>📊 Samenvatting</h2>
+                <div class="kpi-grid">
+                    <div class="kpi-card">
+                        <div class="value green">+120</div>
+                        <div class="label">Δ Woorden</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="value green" id="kpi-added">4</div>
+                        <div class="label">Toegevoegd</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="value red" id="kpi-removed">2</div>
+                        <div class="label">Verwijderd</div>
+                    </div>
+                    <div class="kpi-card">
+                        <div class="value" id="kpi-changed">6</div>
+                        <div class="label">Aangepast</div>
+                    </div>
+                     <div class="kpi-card">
+                        <div class="value blue" id="kpi-moved">1</div>
+                        <div class="label">Verplaatst</div>
+                    </div>
+                </div>
+
+                <h2>🧭 Overzicht Resultaten</h2>
+                <div class="table-container">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Thema</th>
+                                <th>Citaat (fragment)</th>
+                                <th>Impact</th>
+                                <th>Kerngroep / Commissie</th>
+                            </tr>
+                        </thead>
+                        <tbody id="results-table">
+                            </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const dummyData = [
+            {
+                thema: "1. Inleiding",
+                citaat: "arbeidsmarkttekort te verkleinen met <del>50.000</del> <ins>45.000</ins> werknemers...",
+                impact: { label: "AANGEPAST", class: "tag-grey" },
+                groups: ["Commissie Arbeid"],
+                details: "De kwantitatieve ambitie voor het terugdringen van het personeelstekort is met 10% verlaagd."
+            },
+            {
+                thema: "Structuur",
+                citaat: "'Vermindering van de administratieve lasten' (van par. 5 naar 2)",
+                impact: { label: "VERPLAATST", class: "tag-blue" },
+                groups: ["Kerngroep Zorg Thuis", "Kerngroep Wonen & Zorg"],
+                details: "Het thema 'administratieve lasten' heeft een veel prominentere plek gekregen. Dit verhoogt het politieke gewicht van het onderwerp."
+            },
+            {
+                thema: "2. Behoud kwaliteit van bestaan",
+                citaat: "<del>VWS geeft opdracht voor de uitvoering van een maatschappelijke kosten-batenanalyse (MKBA)...</del>",
+                impact: { label: "VERWIJDERD", class: "tag-red" },
+                groups: ["Kerngroep Zorg Thuis"],
+                details: "De concrete afspraak over een MKBA voor ‘reablement’ is geschrapt. Dit creëert onduidelijkheid over de financiële onderbouwing."
+            },
+            {
+                thema: "4. Wlz-zorg zonder verblijf",
+                citaat: "<ins>Vooral in krimpgebieden en landelijke regio's brengt deze transitie extra uitdagingen met zich mee.</ins>",
+                impact: { label: "TOEGEVOEGD", class: "tag-green" },
+                groups: ["Kerngroep Zorg Thuis"],
+                details: "Er is expliciet aandacht voor de uitvoerbaarheid van het beleid in rurale gebieden, een belangrijk punt voor veel zorgorganisaties."
+            },
+            {
+                thema: "6. Financiën",
+                citaat: "tot een verwacht bedrag van <del>€ 24,4 miljard</del> <ins>€ 24,1 miljard</ins> in 2029...",
+                impact: { label: "AANGEPAST", class: "tag-grey" },
+                groups: ["Kerngroep Zorg Thuis", "Kerngroep Wonen & Zorg"],
+                details: "Het indicatieve budget voor de ouderenzorg in 2029 is met € 300 miljoen verlaagd."
+            }
+        ];
+
+        const allGroups = [...new Set(dummyData.flatMap(d => d.groups))].sort();
+
+        function renderTable(data) {
+            const tableBody = document.getElementById('results-table');
+            tableBody.innerHTML = '';
+            data.forEach((item, index) => {
+                const row = document.createElement('tr');
+                row.classList.add('data-row');
+                row.innerHTML = `
+                    <td>${item.thema}</td>
+                    <td>${item.citaat}</td>
+                    <td><span class="tag ${item.impact.class}">${item.impact.label}</span></td>
+                    <td>${item.groups.map(g => `<span class="group-tag">${g}</span>`).join(' ')}</td>
+                `;
+
+                const detailRow = document.createElement('tr');
+                detailRow.classList.add('detail-view');
+                detailRow.innerHTML = `<td colspan="4" class="detail-cell"><b>Analyse:</b> ${item.details}</td>`;
+
+                tableBody.appendChild(row);
+                tableBody.appendChild(detailRow);
+                
+                row.addEventListener('click', () => {
+                    detailRow.classList.toggle('visible');
+                });
+            });
+        }
+        
+        function setupFilters() {
+            const filterContainer = document.getElementById('filter-group');
+            allGroups.forEach(group => {
+                const div = document.createElement('div');
+                div.innerHTML = `<label><input type="checkbox" name="group-filter" value="${group}"> ${group}</label>`;
+                filterContainer.appendChild(div);
+            });
+            
+            document.querySelectorAll('input[name="group-filter"]').forEach(checkbox => {
+                checkbox.addEventListener('change', applyFilters);
+            });
+        }
+        
+        function applyFilters() {
+            const selectedGroups = Array.from(document.querySelectorAll('input[name="group-filter"]:checked')).map(cb => cb.value);
+            if (selectedGroups.length === 0) {
+                renderTable(dummyData);
+                return;
+            }
+            const filteredData = dummyData.filter(item => 
+                item.groups.some(group => selectedGroups.includes(group))
+            );
+            renderTable(filteredData);
+        }
+
+        document.getElementById('run-analysis').addEventListener('click', () => {
+            document.getElementById('welcome-message').style.display = 'none';
+            document.getElementById('results-container').style.display = 'block';
+            renderTable(dummyData);
+        });
+        
+        // Initial setup
+        setupFilters();
+
+    </script>
+</body>
+</html>
