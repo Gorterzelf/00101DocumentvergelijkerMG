@@ -50,3 +50,47 @@ def polish_advice(markdown: str) -> Optional[str]:
         "korte zinnen, helder Nederlands, geen marketingtaal."
     )
     return _chat([{"role":"system","content":sys_prompt},{"role":"user","content":markdown}], max_tokens=600)
+    
+# --- Health check helpers ---
+
+def azure_openai_config_ok() -> tuple[bool, str]:
+    """
+    Controleert of ENV-variabelen aanwezig zijn.
+    """
+    missing = []
+    if not API_KEY: missing.append("AZURE_OPENAI_API_KEY")
+    if not ENDPOINT: missing.append("AZURE_OPENAI_ENDPOINT")
+    if not DEPLOYMENT: missing.append("AZURE_OPENAI_DEPLOYMENT")
+    if not API_VERSION: missing.append("OPENAI_API_VERSION")
+    if missing:
+        return False, "Ontbrekende configuratie: " + ", ".join(missing)
+    return True, ""
+
+def ping_azure_openai(timeout: int = 8) -> tuple[bool, str]:
+    """
+    Doet een lichte testcall; geeft (ok, reason) terug.
+    - Geen exceptions meer naar boven: we vangen ze en geven reden terug.
+    - Resultaat wordt gecached in-memory.
+    """
+    ok, reason = azure_openai_config_ok()
+    if not ok:
+        return False, reason
+
+    try:
+        url = f"{ENDPOINT.rstrip('/')}/openai/deployments/{DEPLOYMENT}/chat/completions?api-version={API_VERSION}"
+        headers = {"api-key": API_KEY, "Content-Type": "application/json"}
+        payload = {
+            "messages": [
+                {"role": "system", "content": "Health check: antwoord met OK."},
+                {"role": "user", "content": "OK?"}
+            ],
+            "max_tokens": 4,
+            "temperature": 0.0
+        }
+        resp = requests.post(url, headers=headers, json=payload, timeout=timeout)
+        if resp.status_code == 200:
+            return True, ""
+        return False, f"HTTP {resp.status_code}: {resp.text[:180]}"
+    except Exception as e:
+        return False, f"{type(e).__name__}: {e}"
+

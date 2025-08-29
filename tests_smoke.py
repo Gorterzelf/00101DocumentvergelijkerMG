@@ -1,33 +1,32 @@
-# tests_smoke.py
-# Snelle rookproef zonder PDF's: gebruikt de V1-tekstdiff en checkt profielen.
+# tools/test_ai.py
+import os, sys
+from pathlib import Path
 
-from src.actiz_analyzer.differ import compare_texts
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
+sys.path.insert(0, str(SRC))
 
-A = """1. Inleiding
+from actiz_analyzer import llm  # gebruikt dezelfde env-variabelen
 
-We bieden wijkverpleging in de regio. Kwaliteit staat centraal.
-
-2. Bekostiging
-
-De bekostiging verandert in 2026.
-"""
-
-B = """1. Inleiding
-
-We bieden wijkverpleging en GRZ in de regio. Kwaliteit staat centraal.
-
-2. Financiering
-
-De bekostiging verandert in 2026 en sluit aan op IZA.
-"""
-
-def run():
-    diff = compare_texts(A, B, move_threshold=0.90, change_threshold=0.75)
-    c = diff["counts"]
-    assert c["changed"] >= 1, "Verwacht minstens 1 'changed' (Bekostiging→Financiering)"
-    assert c["added"] >= 1, "Verwacht minstens 1 'added' (GRZ of IZA-zin)"
-    assert diff["paragraphs_old"] >= 2 and diff["paragraphs_new"] >= 2
-    print("OK — differ.py rooktest:", c)
+def main():
+    print("Endpoint:", os.getenv("AZURE_OPENAI_ENDPOINT"))
+    print("Deployment:", os.getenv("AZURE_OPENAI_DEPLOYMENT"))
+    print("API version:", os.getenv("OPENAI_API_VERSION"))
+    try:
+        txt = llm.summarize_change(
+            "Oud: testzin voor healthcheck.",
+            "Nieuw: testzin met miniwijziging.",
+            heading_path="HEALTHCHECK",
+            page="0"
+        )
+        if txt and txt.strip():
+            print("✅ OK:", txt.strip())
+            raise SystemExit(0)
+        print("ℹ️ Geen antwoord. Controleer key/endpoint/deployment in .env.")
+        raise SystemExit(2)
+    except Exception as e:
+        print("❌ Fout:", type(e).__name__, e)
+        raise SystemExit(1)
 
 if __name__ == "__main__":
-    run()
+    main()

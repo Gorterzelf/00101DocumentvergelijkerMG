@@ -6,6 +6,7 @@ import time
 import traceback
 from datetime import datetime
 
+
 import pandas as pd
 import streamlit as st
 from contextlib import contextmanager
@@ -48,6 +49,7 @@ cfg = get_config()  # ← nodig als OCR wordt gebruikt
 
 # ---------- Projectmodules ----------
 try:
+    from actiz_analyzer import llm
     from actiz_analyzer.loaders import load_document
     from actiz_analyzer.differ import compare_texts
     from actiz_analyzer.vision_compare import compare_with_vision
@@ -57,6 +59,8 @@ try:
         build_summary_lines,
         _inline_diff,
         _diff_html_for,
+        build_full_table,
+        summarize_pair,
     )
     # OCR-module optioneel
     try:
@@ -130,7 +134,7 @@ vision_file = st.file_uploader("🎯 ActiZ-visie (optioneel)", type=["pdf", "doc
 if "run" not in st.session_state:
     st.session_state.run = False
 
-if st.button("Analyse uitvoeren", use_container_width=True):
+if st.button("Analyse uitvoeren", width="stretch"):
     st.session_state.run = True
 
 run = st.session_state.run
@@ -197,6 +201,16 @@ def _warn_low_text(meta: Dict[str, Any]) -> List[str]:
 
 # ---------- Rapport helpers ----------
 
+def _safe_ai_summary(old_snip: str, new_snip: str, heading: str = "", page: str = "") -> str:
+    try:
+        txt = llm.summarize_change(old_snip or "", new_snip or "", heading_path=heading or "", page=str(page or ""))
+        if txt and txt.strip():
+            return txt.strip()
+        return "AI niet geconfigureerd of geen antwoord."
+    except Exception as e:
+        return f"AI niet beschikbaar ({type(e).__name__})."
+
+
 # Vaste CSS-klassennamen per afdeling (slugs)
 GROUP_CLASS = {
     "Kerngroep Zorg Thuis": "zorg-thuis",
@@ -228,7 +242,21 @@ def _docx_heading(p, text, size=16, color_hex="005F9E", bold=True):
     run.font.size = Pt(size)
     run.font.bold = bold
     run.font.color.rgb = RGBColor(0x00, 0x5F, 0x9E)
-    run._element.rPr.rFonts.set(qn('w:eastAsia'), "Verdana")
+
+    # Veilig rPr + rFonts toevoegen (python-docx kan rPr None hebben)
+    try:
+        r_el = run._element
+        rPr = r_el.get_or_add_rPr()             # <-- in plaats van rPr direct te benaderen
+        # voeg (of hergebruik) rFonts en zet EastAsia font
+        from docx.oxml import OxmlElement
+        if rPr.rFonts is None:
+            rFonts = OxmlElement('w:rFonts')
+            rPr.append(rFonts)
+        rPr.rFonts.set(qn('w:eastAsia'), "Verdana")
+    except Exception:
+        # fonts instellen is nice-to-have; nooit export breken
+        pass
+
 
 def _build_docx_report(path, app_title, logo_path, metrics, overview_rows,
                        vision_summary=None, top_n=10, include_quotes=True,
@@ -293,6 +321,9 @@ def _build_pdf_report(path, app_title, metrics, overview_rows, vision_summary=No
                       top_n=10, logo_path="assets/actiz_logo.png",
                       include_quotes=True, include_logo=True,
                       old_name=None, new_name=None):
+    # ReportLab wil een str-pad, geen Path-object
+    path = str(path)
+
     styles = getSampleStyleSheet()
     styleH2 = styles['Heading2']; styleH2.textColor = colors.HexColor("#005F9E")
     styleH3 = styles['Heading3']; styleH3.textColor = colors.HexColor("#005F9E")
@@ -442,8 +473,8 @@ if run:
             f"🔎 Weinig tekst gedetecteerd in: **{' & '.join(low_text_flags)}**. "
             f"Dit wijst vaak op gescande/beeld-PDF’s. Overweeg OCR (Azure DI)."
         )
-
-    # === Status-badges (lokaal/cloud + modus) ===
+        
+    # === labels voor modus en runtime (nodig voor badges) ===
     mode_label = "V2 PDF→PDF" if used_v2 else "V1 tekstdiff"
     mode_color = "#00A1B4"
 
@@ -454,12 +485,82 @@ if run:
         cloud_label = "⚡ Lokaal"
         cloud_color = "#14AB78"   # groen
 
-    st.markdown(f"""
-    <div style="display:flex;gap:8px;margin:8px 6px 0 0;flex-wrap:wrap;">
-      <span class="tag" style="background:{cloud_color}1A;border:1px solid {cloud_color};color:{cloud_color};">{cloud_label}</span>
-      <span class="tag" style="background:{mode_color}1A;border:1px solid {mode_color};color:{mode_color};">{mode_label}</span>
-    </div>
-    """, unsafe_allow_html=True)
+
+    # === Status-badges (lokaal/cloud + modus) ===
+        st.markdown(f"""
+        <div style="display:flex;gap:8px;margin:8px 6px 0 0;flex-wrap:wrap;">
+          <span class="tag" style="background:{cloud_color}1A;border:1px solid {cloud_color};color:{cloud_color};">{cloud_label}</span>
+          <span class="tag" style="background:{mode_color}1A;border:1px solid {mode_color};color:{mode_color};">{mode_label}</span>
+        </div>
+        """, unsafe_allow_html=True)
+
+    # === AI-badge (env-check) ===
+    def _ai_configured():
+        req = ["AZURE_OPENAI_API_KEY", "AZURE_OPENAI_ENDPOINT", "OPENAI_API_VERSION", "AZURE_OPENAI_DEPLOYMENT"]
+        missing = [k for k in req if not os.getenv(k)]
+        return (len(missing) == 0, missing)
+
+    ai_ok, ai_missing = _ai_configured()
+    ai_color = "#14AB78" if ai_ok else "#A5A4A3"
+    ai_label = "🧠 AI actief" if ai_ok else ("🧠 AI uit (" + ", ".join(ai_missing) + " ontbreekt)")
+    st.markdown(
+    f"<span class='tag' style='background:{ai_color}1A;border:1px solid {ai_color};color:{ai_color};'>{ai_label}</span>",
+    unsafe_allow_html=True
+    )  # ← dit sluit de call af (ontbrak)
+
+    # 🧠 AI-verbinding testen
+    with st.expander("🧠 AI-verbinding testen", expanded=False):
+        st.caption("Check .env en doe een mini-samenvatting via Azure OpenAI.")
+
+        col_a, col_b = st.columns([1, 1])
+        with col_a:
+            st.write("Configuratie (ingelezen):")
+            st.code(
+                "AZURE_OPENAI_ENDPOINT = " + str(os.getenv("AZURE_OPENAI_ENDPOINT", "—")) + "\n"
+                "AZURE_OPENAI_DEPLOYMENT = " + str(os.getenv("AZURE_OPENAI_DEPLOYMENT", "—")) + "\n"
+                "OPENAI_API_VERSION     = " + str(os.getenv("OPENAI_API_VERSION", "—")),
+                language="text"
+            )
+
+        # 1) Health mini-call
+        if st.button("Test AI-samenvatting (health)", key="btn_ai_health", width="stretch"):
+            try:
+                txt = llm.summarize_change(
+                    "Oud: testzin voor healthcheck.",
+                    "Nieuw: dezelfde testzin met kleine wijziging.",
+                    heading_path="HEALTHCHECK",
+                    page="0",
+                )
+                if txt and txt.strip():
+                    st.success("✅ AI OK — antwoord: " + txt.strip()[:200])
+                else:
+                    st.warning("ℹ️ Geen antwoord: controleer key/endpoint/deploymentnaam in .env.")
+            except Exception as e:
+                st.error(f"❌ AI-fout: {type(e).__name__}: {e}")
+
+        # 2) Optioneel: samenvat de 1e echte wijziging uit je diff
+        if st.button("Samenvat 1e wijziging uit diff", key="btn_ai_firstdiff", width="stretch"):
+            try:
+                ch = (diff.get("changed_examples") or [])[:1]
+                ad = (diff.get("added_examples")   or [])[:1]
+                mv = (diff.get("moved_examples")   or [])[:1]
+                sample = (ch or ad or mv)
+                if not sample:
+                    st.info("Geen voorbeeldwijziging gevonden in diff.")
+                else:
+                    it = sample[0]
+                    old_snip = it.get("old_excerpt", it.get("excerpt", ""))
+                    new_snip = it.get("new_excerpt", it.get("excerpt", ""))
+                    txt = llm.summarize_change(
+                        old_snip, new_snip,
+                        heading_path=str(it.get("new_heading") or it.get("old_heading") or ""),
+                        page=str(it.get("new_page") or it.get("old_page") or "")
+                    )
+                    st.write("**AI-samenvatting:**")
+                    st.success((txt or "").strip() or "—")
+            except Exception as e:
+                st.error(f"❌ AI-fout op diff-sample: {type(e).__name__}: {e}")
+    # ← GEEN extra ')' hier!
 
 
     # ==== SAMENVATTING ====
@@ -490,97 +591,145 @@ if run:
                     summary_lines = build_summary_lines(diff, vision_findings)
                 except Exception as e:
                     st.warning(f"Visiespiegeling overgeslagen (fout: {type(e).__name__}: {e})")
+  
+    # === VOLLEDIGE TABEL VOLGENS MARTIJN ===
+    full_rows = build_full_table(
+        diff,
+        vision_findings,
+        include_removed=False,
+        use_ai_summaries=ai_ok,   # alleen AI als env OK is
+    )
+
+    st.markdown("### 🧱 Volledige tabel (concept)")
+    if full_rows:
+        df_full = pd.DataFrame(full_rows)
+        desired_cols = [
+            "nummer","kerngroepen/commissies","type",
+            "paragraaf oud","tekst oud","ai samenvatting oud",
+            "paragraaf nieuw","tekst nieuw","ai samenvatting nieuw",
+            "visie over dit standpunt","terugkoppeladvies"
+        ]
+        show_cols = [c for c in desired_cols if c in df_full.columns] + [c for c in df_full.columns if c not in desired_cols]
+        st.dataframe(df_full[show_cols], width="stretch")
+    else:
+        st.info("Geen rijen voor de volledige tabel (mogelijk geen changed/moved/added gedetecteerd).")
+
+
 
     # ==== OVERVIEW ====
-    st.subheader("🧭 Overzicht (concept)")
-    rows = build_overview_rows(diff, vision_findings)
-
+    # toggle om de hele sectie aan/uit te zetten
     df_overview_for_export = None
-    if rows:
-        df_overview = pd.DataFrame(rows)
+    show_overview = st.toggle("Toon 'Overzicht (concept)'", value=False)
 
-        # Zorg dat de kolom altijd bestaat
-        if "Kerngroep/Commissie" not in df_overview.columns:
-            df_overview["Kerngroep/Commissie"] = ""
+    if show_overview:
+        st.subheader("🧭 Overzicht (concept)")
+        rows = build_overview_rows(diff, vision_findings)
 
-        # === Filter boven de tabel (multiselect) ===
-        def _split_groups(val: str) -> list[str]:
-            return [s.strip() for s in str(val or "").split(",") if s.strip() and s.strip() != "—"]
+        # Verrijk overview-rijen met AI-samenvatting (veilig, met fallback-tekst)
+        def _ai_cols_for_rows(rows_in: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            out = []
+            for r in rows_in:
+                kind = r.get("_kind", "")
+                old_snip = r.get("_old_plain", "")
+                new_snip = r.get("_new_plain", "")
+                heading = r.get("Paragraaf/Thema") or ""
+                s_old, s_new = summarize_pair(kind, old_snip, new_snip, heading=heading, page="", use_ai=ai_ok)
+                r["AI samenvatting oud"] = s_old or "—"
+                r["AI samenvatting nieuw"] = s_new or "—"
+                out.append(r)
+            return out
 
-        all_groups = sorted({g for cell in df_overview["Kerngroep/Commissie"].fillna("") for g in _split_groups(cell)})
+        rows = _ai_cols_for_rows(rows)
 
-        sel_groups = st.multiselect(
-            "Filter op kerngroep/commissie",
-            options=all_groups,
-            default=[],
-            help="Toon alleen rijen die (minstens) één van deze groepen bevatten."
-        )
+        if rows:
+            df_overview = pd.DataFrame(rows)
 
-        if sel_groups:
-            mask = df_overview["Kerngroep/Commissie"].apply(lambda cell: any(g in _split_groups(cell) for g in sel_groups))
-            df_view = df_overview[mask].reset_index(drop=True)
+            # Zorg dat de kolom altijd bestaat
+            if "Kerngroep/Commissie" not in df_overview.columns:
+                df_overview["Kerngroep/Commissie"] = ""
+
+            # === Filter boven de tabel (multiselect) ===
+            def _split_groups(val: str) -> list[str]:
+                return [s.strip() for s in str(val or "").split(",") if s.strip() and s.strip() != "—"]
+
+            all_groups = sorted({g for cell in df_overview["Kerngroep/Commissie"].fillna("") for g in _split_groups(cell)})
+
+            sel_groups = st.multiselect(
+                "Filter op kerngroep/commissie",
+                options=all_groups,
+                default=[],
+                help="Toon alleen rijen die (minstens) één van deze groepen bevatten."
+            )
+
+            if sel_groups:
+                mask = df_overview["Kerngroep/Commissie"].apply(lambda cell: any(g in _split_groups(cell) for g in sel_groups))
+                df_view = df_overview[mask].reset_index(drop=True)
+            else:
+                df_view = df_overview.copy()
+
+            # Vaste kolomvolgorde, incl. AI kolommen
+            preferred_cols = [
+                "Paragraaf/Thema",
+                "Locatie (A → B)",
+                "Kerngroep/Commissie",
+                "Verschil/Impact",
+                "Afwijking t.o.v. ActiZ-visie",
+                "AI samenvatting oud",
+                "AI samenvatting nieuw",
+                "_kind",
+                "diff_html",
+            ]
+            show_cols = [c for c in preferred_cols if c in df_view.columns] + [c for c in df_view.columns if c not in preferred_cols]
+            st.dataframe(df_view[show_cols], width="stretch")
+
+            # --- Tabel met badges (HTML) ---
+            badge_cols = [
+                "Paragraaf/Thema",
+                "Locatie (A → B)",
+                "Kerngroep/Commissie",
+                "Verschil/Impact",
+                "Afwijking t.o.v. ActiZ-visie",
+                "_kind",
+            ]
+            badge_cols = [c for c in badge_cols if c in df_view.columns]  # safety
+
+            st.markdown("#### 📋 Tabel (met badges)")
+            st.markdown(_df_to_badge_table(df_view[badge_cols], badge_cols), unsafe_allow_html=True)
+
+            # Scanbare kaarten volgen dezelfde (gefilterde) set
+            st.markdown("#### 🔎 Scanbaar overzicht")
+            for _, r in df_view.iterrows():
+                st.markdown(
+                    f"""
+        <div class="actiz-card">
+          <div class="actiz-header">{r['Paragraaf/Thema']}</div>
+          <div class="actiz-sub">{r.get('Locatie (A → B)','—')} • {r.get('Verschil/Impact','')}</div>
+          <div style="margin-top:6px;line-height:1.4;">{r.get('diff_html','')}</div>
+          <div class="actiz-group">{_render_group_tags(r.get('Kerngroep/Commissie','—'))}</div>
+        </div>
+        """,
+                    unsafe_allow_html=True,
+                )
+
+            st.markdown("### 🔬 Uitgewerkt")
+            max_items = st.slider("Max. aantal uitgewerkte items", 5, 50, 8, 1)
+            for _, r in df_view.head(max_items).iterrows():
+                old_p = r.get("_old_plain", "")
+                new_p = r.get("_new_plain", "")
+                if not (old_p or new_p):
+                    continue
+                html = _inline_diff(old_p, new_p)
+                st.markdown(
+                    f"**{r['Paragraaf/Thema']}** — {r.get('Locatie (A → B)','—')}<br>{html}",
+                    unsafe_allow_html=True,
+                )
+
+            # Export gebruikt de volledige (ongefilterde) set
+            df_overview_for_export = df_overview.copy()
         else:
-            df_view = df_overview.copy()
+            st.info("Nog geen opvallende verschillen gevonden.")
 
-        # Vaste kolomvolgorde, incl. Kerngroep/Commissie
-        preferred_cols = [
-            "Paragraaf/Thema",
-            "Locatie (A → B)",
-            "Kerngroep/Commissie",
-            "Verschil/Impact",
-            "Afwijking t.o.v. ActiZ-visie",
-            "_kind",
-            "diff_html",
-        ]
-        show_cols = [c for c in preferred_cols if c in df_view.columns] + [c for c in df_view.columns if c not in preferred_cols]
-        
-        st.dataframe(df_view[show_cols], use_container_width=True)
-        # --- Tabel met badges (HTML) ---
-        badge_cols = [
-            "Paragraaf/Thema",
-            "Locatie (A → B)",
-            "Kerngroep/Commissie",
-            "Verschil/Impact",
-            "Afwijking t.o.v. ActiZ-visie",
-            "_kind",
-        ]
-        badge_cols = [c for c in badge_cols if c in df_view.columns]  # safety
 
-        st.markdown("#### 📋 Tabel (met badges)")
-        st.markdown(_df_to_badge_table(df_view[badge_cols], badge_cols), unsafe_allow_html=True)
-
-        # Scanbare kaarten volgen dezelfde (gefilterde) set
-        st.markdown("#### 🔎 Scanbaar overzicht")
-        for _, r in df_view.iterrows():
-            st.markdown(
-                f"""
-    <div class="actiz-card">
-      <div class="actiz-header">{r['Paragraaf/Thema']}</div>
-      <div class="actiz-sub">{r.get('Locatie (A → B)','—')} • {r.get('Verschil/Impact','')}</div>
-      <div style="margin-top:6px;line-height:1.4;">{r.get('diff_html','')}</div>
-      <div class="actiz-group">{_render_group_tags(r.get('Kerngroep/Commissie','—'))}</div>
-    </div>
-    """,
-                unsafe_allow_html=True,
-            )
-
-        st.markdown("### 🔬 Uitgewerkt")
-        max_items = st.slider("Max. aantal uitgewerkte items", 5, 50, 8, 1)
-        for _, r in df_view.head(max_items).iterrows():
-            old_p = r.get("_old_plain", "")
-            new_p = r.get("_new_plain", "")
-            if not (old_p or new_p):
-                continue
-            html = _inline_diff(old_p, new_p)
-            st.markdown(
-                f"**{r['Paragraaf/Thema']}** — {r.get('Locatie (A → B)','—')}<br>{html}",
-                unsafe_allow_html=True,
-            )
-
-        # Export blijft de volledige (ongefilterde) set gebruiken
-        df_overview_for_export = df_overview.copy()
-    else:
-        st.info("Nog geen opvallende verschillen gevonden.")
 
 
     with st.expander("🔎 Diff-preview (afgekort)"):
@@ -603,7 +752,8 @@ if run:
     required_cols = [
         "Paragraaf/Thema", "Locatie (A → B)", "Versie A vs. Versie B (citaat)",
         "Verschil/Impact", "Afwijking t.o.v. ActiZ-visie",
-        "Concept Terugkoppeladvies", "Kerngroep/Commissie"
+        "Concept Terugkoppeladvies", "Kerngroep/Commissie",
+        "AI samenvatting oud", "AI samenvatting nieuw"
     ]
     if df_overview_for_export is not None:
         for c in required_cols:
@@ -623,6 +773,8 @@ if run:
             pd.DataFrame({"diff_preview": [diff.get("diff_preview", "")]}).to_excel(
                 writer, index=False, sheet_name="diff_preview"
             )
+            if full_rows:
+                pd.DataFrame(full_rows).to_excel(writer, index=False, sheet_name="tabel_martijn")
             if df_overview_for_export is not None:
                 df_overview_for_export.to_excel(writer, index=False, sheet_name="overzicht")
             if vision_findings:
@@ -643,7 +795,7 @@ if run:
             data=f.read(),
             file_name="result.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
+            width="stretch",
         )
     st.success(f"Excel gereed: `{out_xlsx.as_posix()}`")
     # ---- DOCX-rapport ----
@@ -682,7 +834,7 @@ if run:
                 data=f.read(),
                 file_name="rapport_actiz.docx",
                 mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                use_container_width=True,
+                width="stretch",
             )
     except Exception as e:
         st.warning(f"Kon DOCX-rapport niet genereren ({type(e).__name__}: {e}).")
@@ -709,7 +861,7 @@ if run:
                 data=f.read(),
                 file_name="rapport_actiz.pdf",
                 mime="application/pdf",
-                use_container_width=True,
+                width="stretch",
             )
     except Exception as e:
         st.warning(f"Kon PDF-rapport niet genereren ({type(e).__name__}: {e}).")

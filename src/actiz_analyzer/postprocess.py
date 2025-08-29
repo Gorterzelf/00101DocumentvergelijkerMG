@@ -15,8 +15,8 @@ from __future__ import annotations
 from typing import Dict, Any, List
 import re
 import difflib
-
-
+# === Centrale samenvatter voor oud/nieuw ===
+from .llm import summarize_change
 
 # === Mapping ActiZ-groepen → trefwoorden (kan later naar config) ===
 GROUP_KEYWORDS = {
@@ -396,3 +396,229 @@ def build_summary_lines(diff_summary: Dict[str, Any], vision_findings: Dict[str,
     if cov is not None:
         parts.append(f"Visie-coverage: {cov:.0%}")
     return parts
+# === VOLLEDIGE TABEL VOLGENS MARTIJN ===
+
+from .llm import summarize_change  # gebruikt Azure OpenAI als sleutels staan
+
+def _fmt_para(side: str, heading: str | None, page: int | None, idx: int | None) -> str:
+    """
+    Bouw een compacte paragraafstring voor 'paragraaf oud/nieuw'.
+    - voorkeur: heading + p.<nr>
+    - fallback: Paragraaf <index>
+    """
+    parts = []
+    if heading:
+        parts.append(str(heading))
+    if page:
+        parts.append(f"p. {page}")
+    if parts:
+        return " / ".join(parts)
+    return f"Paragraaf {idx if idx is not None else '—'}"
+
+def _type_nl(kind: str) -> str:
+    """
+    Jouw gewenste type-waarden: 'gewijzigd', 'verplaatst', 'nieuw'.
+    We nemen alleen changed/moved/added op; 'removed' slaan we over.
+    """
+    k = (kind or "").lower()
+    if k == "changed":
+        return "gewijzigd"
+    if k == "moved":
+        return "verplaatst"
+    if k == "added":
+        return "nieuw"
+    return "—"
+    
+# === Centrale samenvatter voor oud/nieuw (AI + fallback) ===
+def summarize_pair(
+    kind: str,
+    old_snip: str,
+    new_snip: str,
+    heading: str | None = None,
+    page: int | str | None = None,
+    use_ai: bool = True,
+) -> tuple[str, str]:
+    """Retourneert (sum_old, sum_new). Probeert AI; valt terug op rule-based tekst."""
+    def first_sentence(txt: str, max_len: int = 180) -> str:
+        t = (txt or "").replace("\n", " ").strip()
+        if not t:
+            return ""
+        cut = min(len(t), max_len)
+        dot = t.find(". ")
+        if 0 < dot < cut:
+            cut = dot + 1
+        return t[:cut].strip()
+
+    def rule_summary(k: str, o: str, n: str) -> tuple[str, str]:
+        k = (k or "").lower()
+        if k == "moved":
+            s = "Passage verplaatst; inhoud lijkt gelijk."
+            return (s, s)
+        if k == "added":
+            return ("", f"Nieuwe passage: {first_sentence(n)}")
+        if k == "removed":
+            return (f"Passage verwijderd: {first_sentence(o)}", "")
+        # changed
+        return (first_sentence(o), first_sentence(n))
+
+    if not use_ai:
+        return rule_summary(kind, old_snip, new_snip)
+
+    try:
+        s_old = summarize_change(old_snip, old_snip, heading_path=heading or "", page=str(page or "")) or ""
+        s_new = summarize_change(old_snip, new_snip, heading_path=heading or "", page=str(page or "")) or ""
+        if not (s_old.strip() or s_new.strip()):
+            return rule_summary(kind, old_snip, new_snip)
+        return s_old.strip(), s_new.strip()
+    except Exception:
+        return rule_summary(kind, old_snip, new_snip)
+
+
+def build_full_table(
+    diff_summary: Dict[str, Any],
+    vision_findings: Dict[str, Any] | None = None,
+    *,
+    include_removed: bool = False,
+    use_ai_summaries: bool = True,
+) -> List[Dict[str, Any]]:
+    """
+    Combinerende tabel met kolommen:
+    nummer | kerngroepen/commissies | type | paragraaf oud | tekst oud | ai samenvatting oud |
+    paragraaf nieuw | tekst nieuw | ai samenvatting nieuw | visie over dit standpunt | terugkoppeladvies
+
+    - Alleen 'changed'/'moved'/'added' (jouw set). 'removed' optioneel via include_removed.
+    - AI-samenvattingen via Azure OpenAI als keys aanwezig; anders lege string.
+    """
+    rows: List[Dict[str, Any]] = []
+    n = 0
+
+    def _vision_cell() -> str:
+        # Eén compacte noot zoals in postprocess _vision_note
+        return _vision_note(vision_findings.get("themes", []) if vision_findings else [])
+
+    def _advies_for(kind: str) -> str:
+        k = (kind or "").lower()
+        if k == "changed":
+            return "Verifieer de inhoudelijke wijziging met dossier-eigenaar; check effect op afspraken/kaders."
+        if k == "moved":
+            return "Leg in communicatie uit waarom de passage prominenter/minder prominent is geplaatst."
+        if k == "added":
+            return "Beoordeel of dit aansluit op ActiZ-prioriteiten en benut dit als haakje richting stakeholders."
+        if k == "removed":
+            return "Vraag toelichting op schrappen; beschrijf risico’s en alternatieven voor borging."
+        return ""
+
+    def _ai_sum(old_snip: str, new_snip: str, heading: str | None, page: int | None) -> tuple[str, str]:
+        if not use_ai_summaries:
+            return "", ""
+        try:
+            # Korte samenvatting per kant. Voor 'added' is oud leeg; voor 'removed' is nieuw leeg.
+            s_old = summarize_change(old_snip, old_snip, heading_path=heading or "", page=str(page or "")) or ""
+            s_new = summarize_change(old_snip, new_snip, heading_path=heading or "", page=str(page or "")) or ""
+            return s_old.strip(), s_new.strip()
+        except Exception:
+            return "", ""
+
+    # Helpers om één rij te maken
+    def _push(kind: str, old_idx=None, new_idx=None, old_excerpt="", new_excerpt="",
+              old_heading=None, new_heading=None, old_page=None, new_page=None):
+        nonlocal n
+        if kind == "removed" and not include_removed:
+            return
+        # Alleen gewenste types
+        if kind not in ("changed", "moved", "added") and not include_removed:
+            return
+
+        n += 1
+        # Para-labels
+        para_old = _fmt_para("A", old_heading, old_page, old_idx)
+        para_new = _fmt_para("B", new_heading, new_page, new_idx)
+
+        # Groepen op basis van inhoud
+        kern = _assign_groups(" ".join(filter(None, [old_excerpt, new_excerpt])))
+
+        # AI-samenvattingen (kort)
+        s_old, s_new = summarize_pair(
+            kind,
+            old_excerpt,
+            new_excerpt,
+            new_heading or old_heading,
+            new_page or old_page,
+            use_ai=use_ai_summaries,   # ← deze parameter heb je al in build_full_table
+)
+
+
+        rows.append({
+            "nummer": n,
+            "kerngroepen/commissies": kern,
+            "type": _type_nl(kind),
+            "paragraaf oud": para_old if kind != "added" else "—",
+            "tekst oud": (old_excerpt or "").strip(),
+            "ai samenvatting oud": s_old,
+            "paragraaf nieuw": para_new if kind != "removed" else "—",
+            "tekst nieuw": (new_excerpt or "").strip(),
+            "ai samenvatting nieuw": s_new,
+            "visie over dit standpunt": _vision_cell(),
+            "terugkoppeladvies": _advies_for(kind),
+        })
+
+    # CHANGED
+    for it in diff_summary.get("changed_examples", []):
+        _push(
+            "changed",
+            old_idx=it.get("old_index"),
+            new_idx=it.get("new_index"),
+            old_excerpt=it.get("old_excerpt", ""),
+            new_excerpt=it.get("new_excerpt", ""),
+            old_heading=it.get("old_heading"),
+            new_heading=it.get("new_heading"),
+            old_page=it.get("old_page"),
+            new_page=it.get("new_page"),
+        )
+
+    # MOVED
+    for it in diff_summary.get("moved_examples", []):
+        # moved heeft 1 excerpt; gebruik die voor beide kanten
+        ex = it.get("excerpt", "")
+        _push(
+            "moved",
+            old_idx=it.get("old_index"),
+            new_idx=it.get("new_index"),
+            old_excerpt=ex,
+            new_excerpt=ex,
+            old_heading=it.get("old_heading"),
+            new_heading=it.get("new_heading"),
+            old_page=it.get("old_page"),
+            new_page=it.get("new_page"),
+        )
+
+    # ADDED
+    for it in diff_summary.get("added_examples", []):
+        _push(
+            "added",
+            old_idx=None,
+            new_idx=it.get("new_index"),
+            old_excerpt="",
+            new_excerpt=it.get("excerpt", ""),
+            old_heading=None,
+            new_heading=it.get("new_heading"),
+            old_page=None,
+            new_page=it.get("new_page"),
+        )
+
+    # REMOVED (alleen als je ze mee wilt nemen)
+    if include_removed:
+        for it in diff_summary.get("removed_examples", []):
+            _push(
+                "removed",
+                old_idx=it.get("old_index"),
+                new_idx=None,
+                old_excerpt=it.get("excerpt", ""),
+                new_excerpt="",
+                old_heading=it.get("old_heading"),
+                new_heading=None,
+                old_page=it.get("old_page"),
+                new_page=None,
+            )
+
+    return rows
